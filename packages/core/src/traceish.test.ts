@@ -19,9 +19,11 @@ import {
   encodeJsonlFrame,
   ensureTraceishDaemon,
   generateShellInit,
+  getAppConfigPaths,
   getBuiltinLens,
   getTraceishDaemonStatus,
   listBuiltinLenses,
+  loadAppConfig,
   loadPlugishLens,
   mergeRemoteStreams,
   normalizeSocketPath,
@@ -30,8 +32,11 @@ import {
   resolveLens,
   resolveTraceishPaths,
   runWithProvenance,
+  setAppConfigKey,
   stopTraceishDaemon,
+  TraceishCliConfigSchema,
   TraceishEventSchema,
+  unsetAppConfigKey,
   type TraceishEvent,
 } from "./index.js";
 
@@ -680,6 +685,73 @@ describe("traceish core (cross-platform Windows & Linux, no fuseish)", () => {
     } finally {
       delete process.env.TRACEISH_NO_AUTOSTART;
       await spawnedCollector?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("backs CLI defaults with hconfig and supports set/unset with __deleted tombstones", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "traceish-appcfg-"));
+    const appData = path.join(dir, "user-appdata");
+    const projectDir = path.join(dir, "proj");
+    await mkdir(projectDir, { recursive: true });
+
+    try {
+      const paths = getAppConfigPaths("traceish", {
+        cwd: projectDir,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+      });
+      expect(paths.userConfigFile).toContain("traceish");
+
+      await setAppConfigKey("traceish", "lens", "errors", {
+        cwd: projectDir,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+      });
+      await setAppConfigKey("traceish", "limit", "25", {
+        cwd: projectDir,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+      });
+      await setAppConfigKey("traceish", "remotes", '["local","ws://innsmouth:7474"]', {
+        cwd: projectDir,
+        project: true,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+      });
+
+      const cfg = await loadAppConfig("traceish", TraceishCliConfigSchema, {
+        cwd: projectDir,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+        roots: [path.join(appData, "hconfig"), path.join(projectDir, ".hconfig")],
+      });
+      expect(cfg.lens).toBe("errors");
+      expect(cfg.limit).toBe(25);
+      expect(cfg.remotes).toEqual(["local", "ws://innsmouth:7474"]);
+
+      // Unsetting in project creates __deleted tombstone so schema default applies
+      await unsetAppConfigKey("traceish", "remotes", {
+        cwd: projectDir,
+        project: true,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+      });
+      const afterUnset = await loadAppConfig("traceish", TraceishCliConfigSchema, {
+        cwd: projectDir,
+        platform: "win32",
+        env: { APPDATA: appData },
+        homedir: dir,
+        roots: [path.join(appData, "hconfig"), path.join(projectDir, ".hconfig")],
+      });
+      expect(afterUnset.remotes).toEqual(["local"]);
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
