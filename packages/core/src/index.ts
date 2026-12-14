@@ -1,3 +1,4 @@
+export * from "./autostart.js";
 export * from "./client.js";
 export * from "./collector.js";
 export * from "./copy.js";

@@ -1,6 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { ensureTraceishDaemon, type EnsureDaemonOptions } from "./autostart.js";
 import { normalizeSocketPath, resolveTraceishPaths } from "./paths.js";
 import {
   encodeJsonlFrame,
@@ -12,6 +13,11 @@ import {
 export interface TraceishClientOptions {
   readonly ingestSocket?: string;
   readonly querySocket?: string;
+  readonly logDir?: string;
+  readonly lockFile?: string;
+  readonly pidFile?: string;
+  readonly autoStart?: boolean;
+  readonly spawnDaemon?: EnsureDaemonOptions["spawnDaemon"];
   readonly fallbackFile?: string;
   readonly connectTimeoutMs?: number;
 }
@@ -34,20 +40,27 @@ export const createTraceishClient = (options: TraceishClientOptions = {}): Trace
   const ingestSocket = normalizeSocketPath(options.ingestSocket ?? defaults.ingestSocket);
   const querySocket = normalizeSocketPath(options.querySocket ?? defaults.querySocket);
   const timeoutMs = options.connectTimeoutMs ?? 1500;
+  const shouldAutoStart = options.autoStart ?? false;
 
-  const emit = (event: TraceishEvent): Promise<void> =>
+  const maybeStartDaemon = async (): Promise<void> => {
+    if (!shouldAutoStart) return;
+    await ensureTraceishDaemon({
+      ingestSocket,
+      querySocket,
+      logDir: options.logDir,
+      lockFile: options.lockFile,
+      pidFile: options.pidFile,
+      spawnDaemon: options.spawnDaemon,
+    });
+  };
+
+  const emitOnce = (event: TraceishEvent): Promise<boolean> =>
     new Promise((resolve) => {
       let settled = false;
-      const done = async (writeFallback: boolean): Promise<void> => {
+      const done = (ok: boolean): void => {
         if (settled) return;
         settled = true;
-        if (writeFallback && options.fallbackFile) {
-          await mkdir(path.dirname(options.fallbackFile), { recursive: true }).catch(() => undefined);
-          await appendFile(options.fallbackFile, encodeJsonlFrame(event), "utf8").catch(
-            () => undefined,
-          );
-        }
-        resolve();
+        resolve(ok);
       };
 
       const sock = net.createConnection(ingestSocket, () => {
@@ -57,7 +70,7 @@ export const createTraceishClient = (options: TraceishClientOptions = {}): Trace
 
       const timer = setTimeout(() => {
         sock.destroy();
-        void done(true);
+        done(false);
       }, timeoutMs);
       timer.unref();
 
@@ -67,17 +80,33 @@ export const createTraceishClient = (options: TraceishClientOptions = {}): Trace
         if (buf.includes("\n")) {
           clearTimeout(timer);
           sock.end();
-          void done(false);
+          done(true);
         }
       });
       sock.on("error", () => {
         clearTimeout(timer);
-        void done(true);
+        done(false);
       });
     });
 
-  const query = (filter: Partial<QueryRequest>): Promise<ReadonlyArray<TraceishEvent>> =>
-    new Promise((resolve, reject) => {
+  const emit = async (event: TraceishEvent): Promise<void> => {
+    const firstOk = await emitOnce(event);
+    if (firstOk) return;
+    if (shouldAutoStart) {
+      await maybeStartDaemon();
+      if (await emitOnce(event)) return;
+    }
+    if (options.fallbackFile) {
+      await mkdir(path.dirname(options.fallbackFile), { recursive: true }).catch(() => undefined);
+      await appendFile(options.fallbackFile, encodeJsonlFrame(event), "utf8").catch(
+        () => undefined,
+      );
+    }
+  };
+
+  const query = async (filter: Partial<QueryRequest>): Promise<ReadonlyArray<TraceishEvent>> => {
+    await maybeStartDaemon();
+    return new Promise((resolve, reject) => {
       const results: TraceishEvent[] = [];
       const sock = net.createConnection(querySocket, () => {
         sock.write(
@@ -117,12 +146,14 @@ export const createTraceishClient = (options: TraceishClientOptions = {}): Trace
       sock.on("end", () => resolve(results));
       sock.on("error", reject);
     });
+  };
 
-  const tail = (
+  const tail = async (
     filter: Partial<QueryRequest>,
     onEvent: (event: TraceishEvent) => void,
-  ): Promise<TraceishSubscription> =>
-    new Promise((resolve, reject) => {
+  ): Promise<TraceishSubscription> => {
+    await maybeStartDaemon();
+    return new Promise((resolve, reject) => {
       const sock = net.createConnection(querySocket, () => {
         sock.write(
           encodeJsonlFrame({
@@ -156,6 +187,7 @@ export const createTraceishClient = (options: TraceishClientOptions = {}): Trace
       });
       sock.on("error", reject);
     });
+  };
 
   return { emit, query, tail };
 };

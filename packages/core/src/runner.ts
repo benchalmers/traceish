@@ -11,6 +11,7 @@ export interface RunWithProvenanceOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly ingestSocket?: string;
+  readonly autoStart?: boolean;
   readonly captureStderrBytes?: number;
 }
 
@@ -25,7 +26,10 @@ export const runWithProvenance = async (
   const app = options.app ?? path.basename(options.command);
   const maxStderr = options.captureStderrBytes ?? 4096;
 
-  const client = createTraceishClient({ ingestSocket: options.ingestSocket });
+  const client = createTraceishClient({
+    ingestSocket: options.ingestSocket,
+    autoStart: options.autoStart ?? !process.env.VITEST,
+  });
   const startedAt = Date.now();
 
   await client.emit(

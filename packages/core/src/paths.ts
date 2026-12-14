@@ -5,6 +5,8 @@ export interface TraceishPaths {
   readonly ingestSocket: string;
   readonly querySocket: string;
   readonly logDir: string;
+  readonly lockFile: string;
+  readonly pidFile: string;
 }
 
 export interface ResolvePathsOptions {
@@ -31,10 +33,13 @@ export const resolveTraceishPaths = (options: ResolvePathsOptions = {}): Traceis
 
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA ?? path.win32.join(home, "AppData", "Local");
+    const baseDir = path.win32.join(localAppData, "traceish");
     return {
       ingestSocket: normalizeSocketPath(env.TRACEISH_INGEST_SOCKET ?? "\\\\.\\pipe\\traceish-ingest"),
       querySocket: normalizeSocketPath(env.TRACEISH_QUERY_SOCKET ?? "\\\\.\\pipe\\traceish-query"),
-      logDir: env.TRACEISH_LOG_DIR ?? path.win32.join(localAppData, "traceish", "logs"),
+      logDir: env.TRACEISH_LOG_DIR ?? path.win32.join(baseDir, "logs"),
+      lockFile: path.win32.join(baseDir, "daemon.lock"),
+      pidFile: path.win32.join(baseDir, "daemon.pid"),
     };
   }
 
@@ -48,6 +53,8 @@ export const resolveTraceishPaths = (options: ResolvePathsOptions = {}): Traceis
     ingestSocket: env.TRACEISH_INGEST_SOCKET ?? path.posix.join(runtimeDir, "ingest.sock"),
     querySocket: env.TRACEISH_QUERY_SOCKET ?? path.posix.join(runtimeDir, "query.sock"),
     logDir: env.TRACEISH_LOG_DIR ?? path.posix.join(stateHome, "traceish", "logs"),
+    lockFile: path.posix.join(runtimeDir, "daemon.lock"),
+    pidFile: path.posix.join(runtimeDir, "daemon.pid"),
   };
 };
 

@@ -5,6 +5,7 @@ import { QueryRequestSchema, TraceishEventSchema } from "./protocol.js";
 export interface TraceishWorkstationPluginOptions {
   readonly ingestSocket?: string;
   readonly querySocket?: string;
+  readonly autoStart?: boolean;
 }
 
 export interface TraceishWorkstationClientHandle {
@@ -33,6 +34,7 @@ export const createTraceishWorkstationPlugin = (
   const client = createTraceishClient({
     ingestSocket: options.ingestSocket,
     querySocket: options.querySocket,
+    autoStart: options.autoStart ?? !process.env.VITEST,
   });
 
   let active = false;

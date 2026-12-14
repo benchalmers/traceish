@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { Command } from "commander";
+import { getTraceishDaemonStatus, stopTraceishDaemon } from "./autostart.js";
 import { createTraceishClient } from "./client.js";
 import { createTraceishCollector } from "./collector.js";
 import { TRACEISH_COPY } from "./copy.js";
@@ -16,17 +17,19 @@ export const buildCli = (): Command => {
   const defaults = resolveTraceishPaths();
   const program = new Command().name("traceish").description(TRACEISH_COPY.cliDescription);
 
-  program
+  const daemonCmd = program
     .command("daemon")
-    .description("Run the traceishd collector (write-only ingest + filtered query/tail)")
+    .description("Run or manage the traceishd collector (write-only ingest + filtered query/tail)")
     .option("--ingest <path>", "Write-only ingest socket/pipe", defaults.ingestSocket)
     .option("--query <path>", "Permission-filtered query socket/pipe", defaults.querySocket)
     .option("--log-dir <dir>", "Plain rotating JSONL directory", defaults.logDir)
-    .action(async (opts: { ingest: string; query: string; logDir: string }) => {
+    .option("--pid-file <file>", "PID file path", defaults.pidFile)
+    .action(async (opts: { ingest: string; query: string; logDir: string; pidFile: string }) => {
       const collector = await createTraceishCollector({
         ingestSocket: opts.ingest,
         querySocket: opts.query,
         logDir: opts.logDir,
+        pidFile: opts.pidFile,
       });
       process.stdout.write(`traceishd ingest: ${collector.ingestSocket}\n`);
       process.stdout.write(`traceishd query:  ${collector.querySocket}\n`);
@@ -36,6 +39,26 @@ export const buildCli = (): Command => {
       };
       process.on("SIGINT", () => void shutdown());
       process.on("SIGTERM", () => void shutdown());
+    });
+
+  daemonCmd
+    .command("status")
+    .description("Check whether traceishd ingest and query endpoints are listening")
+    .option("--ingest <path>", "Write-only ingest socket/pipe", defaults.ingestSocket)
+    .option("--query <path>", "Permission-filtered query socket/pipe", defaults.querySocket)
+    .option("--pid-file <file>", "PID file path", defaults.pidFile)
+    .action(async (opts: { ingest: string; query: string; pidFile: string }) => {
+      const status = await getTraceishDaemonStatus(opts);
+      process.stdout.write(`${JSON.stringify(status)}\n`);
+    });
+
+  daemonCmd
+    .command("stop")
+    .description("Stop a background traceishd process using its PID file")
+    .option("--pid-file <file>", "PID file path", defaults.pidFile)
+    .action(async (opts: { pidFile: string }) => {
+      const res = await stopTraceishDaemon(opts);
+      process.stdout.write(`${JSON.stringify(res)}\n`);
     });
 
   program
@@ -56,7 +79,7 @@ export const buildCli = (): Command => {
         data: string;
         ingest: string;
       }) => {
-        const client = createTraceishClient({ ingestSocket: opts.ingest });
+        const client = createTraceishClient({ ingestSocket: opts.ingest, autoStart: true });
         await client.emit(
           buildEventFromTraceishInput({
             trace: process.env.ISH_TRACE,
@@ -139,7 +162,7 @@ export const buildCli = (): Command => {
         query: string;
       }) => {
         const lens = await resolveLens(opts.lens);
-        const client = createTraceishClient({ querySocket: opts.query });
+        const client = createTraceishClient({ querySocket: opts.query, autoStart: true });
         const sub = await mergeRemoteStreams({
           targets: opts.remote,
           localClient: client,

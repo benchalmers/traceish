@@ -17,8 +17,10 @@ import {
   decodeJsonlFrame,
   defaultPolicyForCaller,
   encodeJsonlFrame,
+  ensureTraceishDaemon,
   generateShellInit,
   getBuiltinLens,
+  getTraceishDaemonStatus,
   listBuiltinLenses,
   loadPlugishLens,
   mergeRemoteStreams,
@@ -28,6 +30,7 @@ import {
   resolveLens,
   resolveTraceishPaths,
   runWithProvenance,
+  stopTraceishDaemon,
   TraceishEventSchema,
   type TraceishEvent,
 } from "./index.js";
@@ -597,6 +600,87 @@ describe("traceish core (cross-platform Windows & Linux, no fuseish)", () => {
       await remoteCollector.close();
       await rm(localDir, { recursive: true, force: true });
       await rm(remoteDir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-starts traceishd on demand when not running, reports status, and respects TRACEISH_NO_AUTOSTART", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "traceish-autostart-"));
+    const ingestSocket = makeTestSocket("auto-in");
+    const querySocket = makeTestSocket("auto-q");
+    const lockFile = path.join(dir, "daemon.lock");
+    const pidFile = path.join(dir, "daemon.pid");
+    let spawnedCollector: Awaited<ReturnType<typeof createTraceishCollector>> | undefined;
+
+    try {
+      // Respects TRACEISH_NO_AUTOSTART=1
+      process.env.TRACEISH_NO_AUTOSTART = "1";
+      const skipped = await ensureTraceishDaemon({
+        ingestSocket,
+        querySocket,
+        lockFile,
+        pidFile,
+      });
+      expect(skipped.started).toBe(false);
+      expect(skipped.alreadyRunning).toBe(false);
+      delete process.env.TRACEISH_NO_AUTOSTART;
+
+      const offlineStatus = await getTraceishDaemonStatus({ ingestSocket, querySocket, pidFile });
+      expect(offlineStatus.ingestListening).toBe(false);
+      expect(offlineStatus.queryListening).toBe(false);
+      expect(await stopTraceishDaemon({ pidFile })).toEqual({ stopped: false });
+
+      // Auto-start via client emit + query
+      let spawnCount = 0;
+      const client = createTraceishClient({
+        ingestSocket,
+        querySocket,
+        logDir: dir,
+        lockFile,
+        pidFile,
+        autoStart: true,
+        spawnDaemon: async (args) => {
+          spawnCount += 1;
+          spawnedCollector = await createTraceishCollector({
+            ingestSocket: args.ingestSocket,
+            querySocket: args.querySocket,
+            logDir: args.logDir,
+            pidFile: args.pidFile,
+          });
+          return process.pid;
+        },
+      });
+
+      await client.emit(
+        buildEventFromTraceishInput({
+          trace: "tr-auto-1",
+          origin: "human",
+          app: "ishshell",
+          type: "shell.exec.start",
+        }),
+      );
+      expect(spawnCount).toBe(1);
+
+      const events = await client.query({ caller: "human" });
+      expect(events.map((e) => e.trace)).toEqual(["tr-auto-1"]);
+
+      // Second ensureTraceishDaemon sees it already running
+      const second = await ensureTraceishDaemon({
+        ingestSocket,
+        querySocket,
+        lockFile,
+        pidFile,
+      });
+      expect(second.alreadyRunning).toBe(true);
+      expect(second.started).toBe(false);
+
+      const onlineStatus = await getTraceishDaemonStatus({ ingestSocket, querySocket, pidFile });
+      expect(onlineStatus.ingestListening).toBe(true);
+      expect(onlineStatus.queryListening).toBe(true);
+      expect(onlineStatus.pid).toBe(process.pid);
+    } finally {
+      delete process.env.TRACEISH_NO_AUTOSTART;
+      await spawnedCollector?.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

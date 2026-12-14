@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { TRACEISH_COPY } from "./copy.js";
@@ -16,6 +16,7 @@ export interface TraceishCollectorOptions {
   readonly logDir?: string;
   readonly ingestSocket?: string;
   readonly querySocket?: string;
+  readonly pidFile?: string;
   readonly maxFileBytes?: number;
   readonly maxTotalBytes?: number;
   readonly maxAgeHours?: number;
@@ -196,6 +197,11 @@ export const createTraceishCollector = async (
   await listenServer(ingestServer, ingestSocket, 0o622);
   await listenServer(queryServer, querySocket, 0o600);
 
+  if (options.pidFile) {
+    mkdirSync(path.dirname(options.pidFile), { recursive: true });
+    writeFileSync(options.pidFile, String(process.pid), "utf8");
+  }
+
   return {
     ingestSocket,
     querySocket,
@@ -212,6 +218,9 @@ export const createTraceishCollector = async (
       if (process.platform !== "win32") {
         if (existsSync(ingestSocket)) unlinkSync(ingestSocket);
         if (existsSync(querySocket)) unlinkSync(querySocket);
+      }
+      if (options.pidFile && existsSync(options.pidFile)) {
+        unlinkSync(options.pidFile);
       }
     },
   };
